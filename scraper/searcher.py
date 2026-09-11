@@ -33,7 +33,7 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
                 await page.wait_for_selector(selector, timeout=2500)
                 elements = await page.locator(selector).all()
             except PlaywrightTimeoutError:
-                logging.info(f"[{shop_name}][{product_name}]  -> Strona wczytana, ale nie znaleziono produktów (Pusta lista).")
+                logging.info(f"[{shop_name}][{product_name}] Strona wczytana, ale nie znaleziono produktów (Pusta lista).")
                 return None 
             
             best_match_url = None
@@ -59,7 +59,7 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
                 if not "quantity_button" in selectors and product["quantity"] != "":
                     if not any(q.lower() in title_lower for q in possible_quantities) or \
                         any(s + q in title_lower for q in possible_quantities \
-                        for s in [ '1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '.']):
+                        for s in ['0x ', ' 1x ', '2x ', '3x ', '4x ', '5x ', '6x ', '7x ', '8x ', '9x ', ' x ', 'x', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '.']):
                         continue;
 
                     

@@ -50,16 +50,18 @@ def extract_product_data(html: str, shop_config: dict) -> dict:
 
     # sprawdzenie dostepnosci
     if "product_availability" in selectors:
+        # availabilities = open("data/ava.txt", "a")
         if "available_string" in selectors:
             availability_element = soup.select_one(selectors["product_availability"])
             if availability_element:
                 availability_text = availability_element.get_text(strip=True)
                 
-                print(availability_text, selectors["available_string"])
                 if selectors["available_string"].lower() in availability_text.lower():
                     result["is_available"] = True
                 else:
                     result["is_available"] = False
+
+                # availabilities.write("availableif " + shop_config["search_url_template"].lower() + " " + selectors["available_string"].lower() + " in " + availability_text + "  " + str(result["is_available"]) + "\n\n")
                     
         if "unavailable_string" in selectors:
             availability_element = soup.select_one(selectors["product_availability"])
@@ -70,6 +72,8 @@ def extract_product_data(html: str, shop_config: dict) -> dict:
                     result["is_available"] = False
                 else:
                     result["is_available"] = True
+
+                # availabilities.write("unavailableif " + shop_config["search_url_template"].lower() + " " + selectors["unavailable_string"].lower() + " in " + availability_text + "  " + str(result["is_available"]) + "\n\n")
 
     else:
         result["is_available"] = True

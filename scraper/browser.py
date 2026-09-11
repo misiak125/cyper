@@ -2,6 +2,7 @@ from playwright.async_api import Page, TimeoutError as PlaywrightTimeoutError
 from scraper.tools import generate_quantity_variants, fake_hover
 import logging
 import random
+import asyncio
 
 async def fetch_html(page: Page, url: str, shop_name: int, shop_config: dict, product: dict, max_retries: int = 3) -> str:
     """ wchodzi na podany URL, klika odpowiednią pojemność i zwraca wyrenderowany HTML strony """
@@ -16,6 +17,7 @@ async def fetch_html(page: Page, url: str, shop_name: int, shop_config: dict, pr
 
             #ustawienie odpowiedniej pojemnosci
             if product["quantity"] != "" and "quantity_button" in selectors:
+
                 quantity_selector = selectors["quantity_button"]
                 quantities = await page.locator(quantity_selector).all()
                 quantities_to_remove = []
@@ -23,10 +25,9 @@ async def fetch_html(page: Page, url: str, shop_name: int, shop_config: dict, pr
 
                 for quantity in reversed(quantities):
                     quantity_value = await quantity.inner_text()
-                    
                     if any(q.lower() in quantity_value.lower() for q in searched_quantity_values ) and \
 						not any(s + q.lower() in quantity_value.lower() for q in searched_quantity_values \
-                        for s in ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '.']):
+                        for s in ['0x ', ' 1x ', '2x ', '3x ', '4x ', '5x ', '6x ', '7x ', '8x ', '9x ', ' x ', 'x', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '.']):
                             #klikamy element jeśli pasuje
                         try: 
                             await quantity.evaluate("node => node.click()")
@@ -56,17 +57,21 @@ async def fetch_html(page: Page, url: str, shop_name: int, shop_config: dict, pr
                 if len(quantities) == len(quantities_to_remove) and len(quantities) != 0: 
                     return ""
                     
-                
                 if "product_title" in selectors and len(quantities) == 0:
-                    this_product_title = await page.locator(selectors["product_title"]).first()
-                    if not (any(q.lower() in this_product_title.lower() for q in searched_quantity_values ) and \
-						not any(s + q.lower() in this_product_title.lower() for q in searched_quantity_values \
-                        for s in ['1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '.'])):
+                    this_product_title_locator = page.locator(selectors["product_title"]).first
+                    
+                    if await this_product_title_locator.count() > 0:
+                        this_product_title = await this_product_title_locator.inner_text()
+                    else:
+                        this_product_title = ""
+                        
+                    if not (any(q.lower() in this_product_title.lower() for q in searched_quantity_values ) or \
+                        any(s + q.lower() in this_product_title.lower() for q in searched_quantity_values \
+                        for s in ['0x ', ' 1x ', '2x ', '3x ', '4x ', '5x ', '6x ', '7x ', '8x ', '9x ', ' x ', 'x', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '.'])):
                         
                         return ""
                         
-                            
-
+                        
                 if "quantity_button" in selectors:
                     await fake_hover(page, selectors["quantity_button"])
                 else:
@@ -88,5 +93,5 @@ async def fetch_html(page: Page, url: str, shop_name: int, shop_config: dict, pr
         except Exception as e:
             logging.warning(f"[{shop_name}][Błąd sieci] Próba {attempt}/{max_retries} nieudana dla {url} | Powód: {e}")
 
-    await asyncio.sleep(random.uniform(2, 3))
+        await asyncio.sleep(random.uniform(2, 3))
     raise PlaywrightTimeoutError("Wyczerpano limit prób połączenia ze sklepem.")

@@ -69,7 +69,7 @@ def setup_playwright_browser():
         logging.error(f"Nie udało się zainstalować przeglądarki Playwright: {e}")
 
 # maksymalna liczba zadan jednoczesnie obslugiwanych
-MAX_CONCURRENT_SHOPS = 6
+MAX_CONCURRENT_SHOPS = 9
 
 async def process_shop(semaphore, browser, shop_name, shop_config, products_to_scrape, 
                        csv_writer, csv_file, master_writer, master_f, csv_lock, shop_stats, product_prices):
@@ -120,7 +120,7 @@ async def process_shop(semaphore, browser, shop_name, shop_config, products_to_s
 								
                                 prod_id = product["id"]
                                 if prod_id not in product_prices:
-                                    product_prices[prod_id] = {"name": product["name"], "prices": []}
+                                    product_prices[prod_id] = {"name": product["name"] + product["quantity"], "prices": []}
 									
                                 product_prices[prod_id]["prices"].append({
 									"shop": shop_name, 
@@ -165,6 +165,11 @@ async def process_shop(semaphore, browser, shop_name, shop_config, products_to_s
 
 async def main(args):
     setup_playwright_browser()
+
+    if args.headed:
+        headless = False
+    else:
+        headless = True
 
     # Zebranie sklepów 
     shops_to_scrape = SHOPS
@@ -238,7 +243,7 @@ async def main(args):
     try:
         async with Stealth().use_async(async_playwright()) as p:
             # uruchomienie przegladarki
-            browser = await p.chromium.launch(headless=False,
+            browser = await p.chromium.launch(headless=headless,
                 args=[
                     '--disable-blink-features=AutomationControlled',
                     '--disable-automation',
@@ -342,6 +347,12 @@ if __name__ == "__main__":
         '-p', '--products', 
         nargs='+', 
         help='Filtruje produkty do przeszukania po ID lub fragmencie nazwy (np. -p 101 priaxor).'
+    )
+
+    parser.add_argument(
+        '--headed', 
+        action='store_true', 
+        help='Wyłącza tryb headless.'
     )
 
     

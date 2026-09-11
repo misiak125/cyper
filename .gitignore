@@ -184,30 +184,10 @@ cython_debug/
 # PyPI configuration file
 .pypirc
 
-app.py
-fill.py
-src/__pycache__/
-src/views/__pycache__/
-src/utils/__pycache__/
-src/test.py
-/src/orders.db
-todo
-/src/alter_table.py
 
-
-#plik z informacją o sprzedawcy drukowaną na potwierdzeniu
-src/static/seller_details.txt
-src/static/seller_contact.txt
-src/static/seller_adress.txt
-src/static/acc_numbers.json
-
-src/error_log.txt
-test.py
 
 TODO
 
 config.py
 
-data
-data/products_to_search.json
-config.py
+data/*
