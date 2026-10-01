@@ -23,7 +23,9 @@ hidden_imports = [
     'urllib3',
     'asyncio',
     'csv',
-    'json'
+    'json',
+    'tqdm',
+    'wakepy'
 ]
 
 a = Analysis(
