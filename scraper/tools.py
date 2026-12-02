@@ -82,34 +82,88 @@ def generate_quantity_variants(quantity_str: str) -> list[str]:
 
 
 
+# rozbicie wariantu pojemnosci na liczbe i jednostke, np. "0,5 l" -> ("0,5", "l")
+_QUANTITY_SPLIT_RE = re.compile(r'^(\d+(?:[.,]\d+)?)\s*(\S.*?)$')
+
+# co moze stac tuz PRZED trafieniem, zeby uznac je za inna pojemnosc lub zestaw:
+_BEFORE_NUMBER_RE = re.compile(r'\d[.,]?$')                              # "25l", "0,5l", "1.5l"
+_BEFORE_MULTIPLIER_RE = re.compile(r'(?:\d\s*|(?<![^\W\d_]))[x×*]\s*$')  # "4x 5l", "4 x 5l", " x 5l" (ale nie "maxx 5l")
+_BEFORE_RANGE_RE = re.compile(r'\d\s*[-–—]\s*$')                         # "1-5l", "1 – 5 l"
+
+# dozwolone rozwiniecia jednostki, np. "5 litrów", "500 gramów", "500 gr"
+_UNIT_WORD_SUFFIX = {'l': r'(?:itr\w*)?', 'g': r'(?:ram\w*|r)?'}
+
+
+def _quantity_pattern(variant: str) -> re.Pattern | None:
+    """ buduje regex dla jednego wariantu: liczba, opcjonalne spacje, jednostka, a za nia nie litera """
+
+    match = _QUANTITY_SPLIT_RE.match(variant)
+    if not match:
+        return None
+
+    number, unit = match.groups()
+    return re.compile(
+        re.escape(number) + r'\s*' + re.escape(unit) + _UNIT_WORD_SUFFIX.get(unit, '') + r'(?![^\W\d_])'
+    )
+
+
+def quantity_matches(text: str, quantity_variants: list[str]) -> bool:
+    """ sprawdza czy tekst zawiera szukana pojemnosc jako samodzielna wartosc
+        (nie czesc innej liczby, ulamka, zestawu "4x" ani zakresu "1-5") """
+
+    text_lower = text.lower()
+    variants = {q.lower().strip() for q in quantity_variants if q and q.strip()}
+
+    for variant in variants:
+        pattern = _quantity_pattern(variant)
+
+        # wariant bez liczby (np. "duży") - zwykle wyszukiwanie fragmentu tekstu
+        if pattern is None:
+            if variant in text_lower:
+                return True
+            continue
+
+        # wystarczy jedno poprawne wystapienie, np. "Olej 1L (karton 12 x 1L)"
+        for occurrence in pattern.finditer(text_lower):
+            before = text_lower[:occurrence.start()]
+            if _BEFORE_NUMBER_RE.search(before) or _BEFORE_MULTIPLIER_RE.search(before) or _BEFORE_RANGE_RE.search(before):
+                continue
+            return True
+
+    return False
+
+
+# pierwsza liczba wygladajaca na cene:
+#  1) "1,234.56"            - przecinek jako separator tysiecy, kropka dziesietna
+#  2) "1 234,56" / "1.234"  - spacja lub kropka jako separator tysiecy
+#  3) "12,99" / "12.99" / "12"
+_PRICE_RE = re.compile(
+    r'\d{1,3}(?:,\d{3})+\.\d{1,2}(?!\d)'
+    r'|\d{1,3}(?:[ \u00a0\u202f.]\d{3})+(?:,\d{1,2})?(?!\d)'
+    r'|\d+(?:[.,]\d{1,2})?(?!\d)'
+)
+
+
 def parse_price(price_text: str) -> float | None:
-    """ ormatuje string ceny zapisany w różnych formach """
+    """ formatuje string ceny zapisany w różnych formach; bierze pierwsza cene z tekstu """
 
     if not price_text:
         return None
-        
-    
-    clean = re.sub(r'[^\d.,]', '', price_text)
-    
-    clean = clean.rstrip('.,')
-    
-    if not clean:
+
+    match = _PRICE_RE.search(price_text)
+    if not match:
         return None
-        
-    last_dot = clean.rfind('.')
-    last_comma = clean.rfind(',')
-    
-    if last_dot == -1 and last_comma == -1:
-        try:
-            return float(clean)
-        except ValueError:
-            return None
-            
-    if last_dot > last_comma:
-        clean = clean.replace(',', '')
+
+    raw = match.group(0)
+
+    if re.fullmatch(r'\d{1,3}(?:,\d{3})+\.\d{1,2}', raw):
+        clean = raw.replace(',', '')
     else:
-        clean = clean.replace('.', '').replace(',', '.')
-        
+        # spacje i kropki to separatory tysiecy (alternatywa 2) albo kropka dziesietna (alternatywa 3)
+        if re.search(r'[ \u00a0\u202f]', raw) or re.fullmatch(r'\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?', raw):
+            raw = re.sub(r'[ \u00a0\u202f.]', '', raw)
+        clean = raw.replace(',', '.')
+
     try:
         return float(clean)
     except ValueError:

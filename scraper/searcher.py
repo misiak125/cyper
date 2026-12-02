@@ -1,11 +1,14 @@
 import urllib.parse
 from urllib.parse import urlparse
-from playwright.async_api import Page, TimeoutError as PlaywrightTimeoutError
+from playwright.async_api import Page, TimeoutError as PlaywrightTimeoutError, Error as PlaywrightError
 from thefuzz import fuzz
-from scraper.tools import generate_quantity_variants, fake_scroll
+from scraper.tools import generate_quantity_variants, quantity_matches, fake_scroll
 import logging
 import asyncio
 
+
+# ile czekamy na pojawienie sie wynikow wyszukiwania, zanim uznamy liste za pusta
+RESULTS_TIMEOUT_MS = 5000
 
 async def find_product_url(page: Page, shop_name: int, shop_config: dict, product: dict, max_retries: int = 3) -> str | None:
     """Wchodzi na wyszukiwarkę, filtruje i używa Fuzzy Matchingu do wyboru najlepszego linku."""
@@ -25,12 +28,13 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
             # wejscie na strone wyszukiwania
             await page.goto(search_url, wait_until="domcontentloaded", timeout=15000)
             
-            await fake_scroll(page, 1, shop_config["slow"]*2)
+            await fake_scroll(page, 1, shop_config.get("slow", 1)*2)
             
             #zebranie listy tytułów za pomocą selektora klasy
             try:
                 # wyszukujemy kafelki wynikowe
-                await page.wait_for_selector(selector, timeout=2500)
+                # czas na wyrenderowanie wynikow (niezalezny od "slow", ktory sluzy tylko do omijania rate limiterow)
+                await page.wait_for_selector(selector, timeout=RESULTS_TIMEOUT_MS)
                 elements = await page.locator(selector).all()
             except PlaywrightTimeoutError:
                 logging.info(f"[{shop_name}][{product_name}] Strona wczytana, ale nie znaleziono produktów (Pusta lista).")
@@ -41,7 +45,7 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
             best_score = 0
             min_score = 5
             
-            possible_quantities = generate_quantity_variants(product["quantity"])
+            possible_quantities = generate_quantity_variants(product.get("quantity", ""))
                 
             
             for element in elements:
@@ -53,14 +57,12 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
                 required_words = product.get("required_words", [])
                 exclude_words = product.get("exclude_words", [])
                 target_name = product_name
-                target_name = target_name + " " + product["quantity"]
+                target_name = target_name + " " + product.get("quantity", "")
                 
                 #ustawienie wymagania pojemnosci
-                if not "quantity_button" in selectors and product["quantity"] != "":
-                    if not any(q.lower() in title_lower for q in possible_quantities) or \
-                        any(s + q in title_lower for q in possible_quantities \
-                        for s in ['0x ', ' 1x ', '2x ', '3x ', '4x ', '5x ', '6x ', '7x ', '8x ', '9x ', ' x ', 'x', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', ',', '.']):
-                        continue;
+                if not selectors.get("quantity_button") and product.get("quantity", "") != "":
+                    if not quantity_matches(title, possible_quantities):
+                        continue
 
                     
                 #wykluczenie wynikow bez wymaganych slow oraz zawierajacych wykluczone slowa
@@ -75,8 +77,12 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
                 
                 # nadpisanie lidera
                 if score > min_score and score > best_score:
+                    url = await element.evaluate("node => { const a = node.closest('a'); return a ? a.href : null; }")
+                    # wynik bez linku nie moze zablokowac slabszych wynikow, ktore link maja
+                    if not url:
+                        continue
                     best_score = score
-                    best_match_url = await element.evaluate("node => { const a = node.closest('a'); return a ? a.href : null; }")
+                    best_match_url = url
                     best_match_title = title.strip()
                     
             # formatowanie url
@@ -96,8 +102,9 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
         # złapanie nie wczytania strony 
         except PlaywrightTimeoutError:
             logging.warning(f"[{shop_name}][{product_name}][Timeout] Wyszukiwarka w sklepie długo nie odpowiada (Próba {attempt}/{max_retries}).")
-        except Exception as e:
-            logging.error(f"[{shop_name}][{product_name}][Błąd] Nieoczekiwany problem przy wyszukiwaniu (Próba {attempt}/{max_retries}): {e}")
+        except PlaywrightError as e:
+            # bledy sieci/przegladarki ponawiamy; bledy w kodzie (KeyError itp.) leca wyzej z prawdziwym tracebackiem
+            logging.error(f"[{shop_name}][{product_name}][Błąd] Problem z przeglądarką przy wyszukiwaniu (Próba {attempt}/{max_retries}): {e}")
             
         # odczekanie i ponowienie proby wczytania
         if attempt < max_retries:

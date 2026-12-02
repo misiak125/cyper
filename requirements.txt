@@ -12,9 +12,6 @@ setuptools
 soupsieve
 thefuzz
 typing_extensions
-urllib3            
+urllib3
 playwright_stealth
-aiohttp
-tqdm
-asyncio
 wakepy

@@ -1,4 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
+import os
 from PyInstaller.utils.hooks import collect_data_files
 
 # 1. PLAYWRIGHT: Pobiera ukryte binaria silnika Playwright (Node.js i CLI)
@@ -15,16 +16,14 @@ all_datas = playwright_datas + stealth_datas
 hidden_imports = [
     'playwright_stealth',
     'thefuzz',
-    'RapidFuzz',
+    'rapidfuzz',
     'Levenshtein',
     'bs4',
     'requests',
-    'aiohttp',
     'urllib3',
     'asyncio',
     'csv',
     'json',
-    'tqdm',
     'wakepy'
 ]
 
@@ -63,5 +62,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon='icon.ico' 
+    icon='icon.ico' if os.path.exists('icon.ico') else None
 )
