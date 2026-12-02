@@ -17,3 +17,4 @@ playwright_stealth
 aiohttp
 tqdm
 asyncio
+wakepy

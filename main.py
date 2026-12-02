@@ -11,6 +11,7 @@ import random
 import statistics
 import argparse
 from datetime import datetime
+from wakepy import keep
 from tqdm import tqdm
 from config import SHOPS, USER_AGENTS
 from scraper.searcher import find_product_url
@@ -69,7 +70,7 @@ def setup_playwright_browser():
         logging.error(f"Nie udało się zainstalować przeglądarki Playwright: {e}")
 
 # maksymalna liczba zadan jednoczesnie obslugiwanych
-MAX_CONCURRENT_SHOPS = 9
+MAX_CONCURRENT_SHOPS = 12
 
 async def process_shop(semaphore, browser, shop_name, shop_config, products_to_scrape, 
                        csv_writer, csv_file, master_writer, master_f, csv_lock, shop_stats, product_prices):
@@ -164,164 +165,168 @@ async def process_shop(semaphore, browser, shop_name, shop_config, products_to_s
 
 
 async def main(args):
-    setup_playwright_browser()
+    with keep.running():
 
-    if args.headed:
-        headless = False
-    else:
-        headless = True
+        logging.info("Włączono blokadę uśpienia systemu.")
 
-    # Zebranie sklepów 
-    shops_to_scrape = SHOPS
-    if args.shops:
-        shops_to_scrape = {k: v for k, v in SHOPS.items() if k in args.shops}
-        if not shops_to_scrape:
-            logging.error(f"Błąd: Żaden z podanych sklepów {args.shops} nie istnieje w config.py!")
-            logging.info(f"Dostępne sklepy to: {list(SHOPS.keys())}")
+        setup_playwright_browser()
+
+        if args.headed:
+            headless = False
+        else:
+            headless = True
+
+        # Zebranie sklepów 
+        shops_to_scrape = SHOPS
+        if args.shops:
+            shops_to_scrape = {k: v for k, v in SHOPS.items() if k in args.shops}
+            if not shops_to_scrape:
+                logging.error(f"Błąd: Żaden z podanych sklepów {args.shops} nie istnieje w config.py!")
+                logging.info(f"Dostępne sklepy to: {list(SHOPS.keys())}")
+                return
+
+        shop_stats = {shop: {"attempts": 0, "successes": 0} for shop in shops_to_scrape.keys()}
+        
+        # ustalenie plikow odczytu i zapisu 
+        products_file = os.path.join(data_dir, "products_to_search.json")
+        results_file = os.path.join(data_dir, f"results_{datetime.now().strftime('%Y_%m_%d__%H_%M')}.csv")
+
+        master_f = None
+        master_writer = None
+        headers = ["Data", "Sklep", "ID", "Nazwa", "Cena", "Podatek", "Dostepnosc", "URL"]
+        
+        if args.log_all:
+            master_run_file = os.path.join(data_dir, "all_results.csv")
+            file_exists = os.path.isfile(master_run_file)
+            master_f = open(master_run_file, mode="a", newline="", encoding="utf-8")
+            master_writer = csv.writer(master_f)
+            if not file_exists:
+                master_writer.writerow(headers)
+
+        try:
+            with open(products_file, "r", encoding="utf-8") as f:
+                all_products = json.load(f)
+        except FileNotFoundError:
+            logging.error(f"Nie znaleziono pliku {products_file}. Przerywam.")
             return
 
-    shop_stats = {shop: {"attempts": 0, "successes": 0} for shop in shops_to_scrape.keys()}
-    
-    # ustalenie plikow odczytu i zapisu 
-    products_file = os.path.join(data_dir, "products_to_search.json")
-    results_file = os.path.join(data_dir, f"results_{datetime.now().strftime('%Y_%m_%d__%H_%M')}.csv")
+        products_to_scrape = all_products
+        
+        if args.products:
+            products_to_scrape = []
+            for prod in all_products:
+                prod_id_str = str(prod.get("id", ""))
+                prod_name_lower = prod.get("name", "").lower()
+                
+                for term in args.products:
+                    term_lower = term.lower()
+                    if term_lower == prod_id_str or term_lower in prod_name_lower:
+                        products_to_scrape.append(prod)
+                        break
 
-    master_f = None
-    master_writer = None
-    headers = ["Data", "Sklep", "ID", "Nazwa", "Cena", "Podatek", "Dostepnosc", "URL"]
-    
-    if args.log_all:
-        master_run_file = os.path.join(data_dir, "all_results.csv")
-        file_exists = os.path.isfile(master_run_file)
-        master_f = open(master_run_file, mode="a", newline="", encoding="utf-8")
-        master_writer = csv.writer(master_f)
+            if not products_to_scrape:
+                logging.error(f"Błąd: Nie znaleziono żadnych produktów pasujących do kryteriów: {args.products}")
+                return
+                
+            logging.info(f"Filtrowanie aktywne. Będę szukał {len(products_to_scrape)} z {len(all_products)} produktów.")
+
+        product_prices = {}
+
+        file_exists = os.path.isfile(results_file)
+        csv_file = open(results_file, mode="a", newline="", encoding="utf-8")
+        csv_writer = csv.writer(csv_file)
+        
         if not file_exists:
-            master_writer.writerow(headers)
+            csv_writer.writerow(headers)
 
-    try:
-        with open(products_file, "r", encoding="utf-8") as f:
-            all_products = json.load(f)
-    except FileNotFoundError:
-        logging.error(f"Nie znaleziono pliku {products_file}. Przerywam.")
-        return
+        logging.info("Rozpoczynam scraping")
 
-    products_to_scrape = all_products
-    
-    if args.products:
-        products_to_scrape = []
-        for prod in all_products:
-            prod_id_str = str(prod.get("id", ""))
-            prod_name_lower = prod.get("name", "").lower()
-            
-            for term in args.products:
-                term_lower = term.lower()
-                if term_lower == prod_id_str or term_lower in prod_name_lower:
-                    products_to_scrape.append(prod)
-                    break
+        # inicjalizacja async
+        csv_lock = asyncio.Lock()
+        semaphore = asyncio.Semaphore(MAX_CONCURRENT_SHOPS)
 
-        if not products_to_scrape:
-            logging.error(f"Błąd: Nie znaleziono żadnych produktów pasujących do kryteriów: {args.products}")
-            return
-            
-        logging.info(f"Filtrowanie aktywne. Będę szukał {len(products_to_scrape)} z {len(all_products)} produktów.")
-
-    product_prices = {}
-
-    file_exists = os.path.isfile(results_file)
-    csv_file = open(results_file, mode="a", newline="", encoding="utf-8")
-    csv_writer = csv.writer(csv_file)
-    
-    if not file_exists:
-        csv_writer.writerow(headers)
-
-    logging.info("Rozpoczynam scraping")
-
-    # inicjalizacja async
-    csv_lock = asyncio.Lock()
-    semaphore = asyncio.Semaphore(MAX_CONCURRENT_SHOPS)
-
-    try:
-        async with Stealth().use_async(async_playwright()) as p:
-            # uruchomienie przegladarki
-            browser = await p.chromium.launch(headless=headless,
-                args=[
-                    '--disable-blink-features=AutomationControlled',
-                    '--disable-automation',
-                    '--no-sandbox',
-                    '--window-size=1920,1080'
-                ]
-            )
-
-            # zeebranie zadan scrapowania sklepow
-            tasks = []
-            
-            # losowanie kolejnosci sklepow
-            shops_list = list(shops_to_scrape.items())
-            random.shuffle(shops_list)
-            
-            for shop_name, shop_config in shops_list:
-                task = asyncio.create_task(
-                    process_shop(
-                        semaphore, browser, shop_name, shop_config, products_to_scrape, 
-                        csv_writer, csv_file, master_writer, master_f, csv_lock, shop_stats, product_prices
-                    )
+        try:
+            async with Stealth().use_async(async_playwright()) as p:
+                # uruchomienie przegladarki
+                browser = await p.chromium.launch(headless=headless,
+                    args=[
+                        '--disable-blink-features=AutomationControlled',
+                        '--disable-automation',
+                        '--no-sandbox',
+                        '--window-size=1920,1080'
+                    ]
                 )
-                tasks.append(task)
+
+                # zeebranie zadan scrapowania sklepow
+                tasks = []
                 
-            # uruchomienie scrapowania
-            await asyncio.gather(*tasks)
-
-            await browser.close()
-            
-    except Exception as e:
-        logging.exception(f"Wystąpił globalny błąd podczas działania mechanizmu Playwright: {e}")
-    finally:
-        csv_file.close()
-        if master_f:
-            master_f.close()
-
-        # podsumowanie
-        logging.info("=" * 40)
-        logging.info("RAPORT KOŃCOWY I ANALIZA BŁĘDÓW:")
-        logging.info("=" * 40)
-
-        # analiza skutecznosci sklepow
-        for shop, stats in shop_stats.items():
-            if stats["attempts"] > 0:
-                rate = (stats["successes"] / stats["attempts"]) * 100
+                # losowanie kolejnosci sklepow
+                shops_list = list(shops_to_scrape.items())
+                random.shuffle(shops_list)
                 
-                if rate < 20:
-                    logging.error(f"Sklep '{shop}' ma zaledwie {rate:.1f}% skuteczności ({stats['successes']}/{stats['attempts']}).")
-                elif rate < 50:
-                    logging.warning(f"Sklep '{shop}' ma niską skuteczność ({rate:.1f}%). Znalazł {stats['successes']} z {stats['attempts']} produktów.")
-                else:
-                    logging.info(f"Sklep '{shop}' - Skuteczność: {rate:.1f}%")
-
-        logging.info("-" * 40)
-
-        # analiza anomalii cenowych
-        for prod_id, prod_data in product_prices.items():
-            prices_list = [entry["price"] for entry in prod_data["prices"]]
-            
-            if len(prices_list) >= 3:
-                median_price = statistics.median(prices_list)
-                
-                for entry in prod_data["prices"]:
-                    price = entry["price"]
-                    shop = entry["shop"]
-                    
-                    lower_bound = median_price * 0.70
-                    upper_bound = median_price * 1.30
-                    
-                    if price < lower_bound or price > upper_bound:
-                        diff = ((price - median_price) / median_price) * 100
-                        direction = "wyższa" if diff > 0 else "niższa"
-                        logging.warning(
-                            f"[ANOMALIA] '{prod_data['name']}' w sklepie '{shop}' kosztuje {price} zł. "
-                            f"To o {abs(diff):.1f}% {direction} niż rynkowa mediana ({median_price:.2f} zł)!"
+                for shop_name, shop_config in shops_list:
+                    task = asyncio.create_task(
+                        process_shop(
+                            semaphore, browser, shop_name, shop_config, products_to_scrape, 
+                            csv_writer, csv_file, master_writer, master_f, csv_lock, shop_stats, product_prices
                         )
+                    )
+                    tasks.append(task)
+                    
+                # uruchomienie scrapowania
+                await asyncio.gather(*tasks)
 
-        logging.info("Zakończono scrapowanie i zamknięto pliki.")
+                await browser.close()
+                
+        except Exception as e:
+            logging.exception(f"Wystąpił globalny błąd podczas działania mechanizmu Playwright: {e}")
+        finally:
+            csv_file.close()
+            if master_f:
+                master_f.close()
+
+            # podsumowanie
+            logging.info("=" * 40)
+            logging.info("RAPORT KOŃCOWY I ANALIZA BŁĘDÓW:")
+            logging.info("=" * 40)
+
+            # analiza skutecznosci sklepow
+            for shop, stats in shop_stats.items():
+                if stats["attempts"] > 0:
+                    rate = (stats["successes"] / stats["attempts"]) * 100
+                    
+                    if rate < 20:
+                        logging.error(f"Sklep '{shop}' ma zaledwie {rate:.1f}% skuteczności ({stats['successes']}/{stats['attempts']}).")
+                    elif rate < 50:
+                        logging.warning(f"Sklep '{shop}' ma niską skuteczność ({rate:.1f}%). Znalazł {stats['successes']} z {stats['attempts']} produktów.")
+                    else:
+                        logging.info(f"Sklep '{shop}' - Skuteczność: {rate:.1f}%")
+
+            logging.info("-" * 40)
+
+            # analiza anomalii cenowych
+            for prod_id, prod_data in product_prices.items():
+                prices_list = [entry["price"] for entry in prod_data["prices"]]
+                
+                if len(prices_list) >= 3:
+                    median_price = statistics.median(prices_list)
+                    
+                    for entry in prod_data["prices"]:
+                        price = entry["price"]
+                        shop = entry["shop"]
+                        
+                        lower_bound = median_price * 0.70
+                        upper_bound = median_price * 1.30
+                        
+                        if price < lower_bound or price > upper_bound:
+                            diff = ((price - median_price) / median_price) * 100
+                            direction = "wyższa" if diff > 0 else "niższa"
+                            logging.warning(
+                                f"[ANOMALIA] '{prod_data['name']}' w sklepie '{shop}' kosztuje {price} zł. "
+                                f"To o {abs(diff):.1f}% {direction} niż rynkowa mediana ({median_price:.2f} zł)!"
+                            )
+
+            logging.info("Zakończono scrapowanie i zamknięto pliki.")
 
 
 if __name__ == "__main__":
