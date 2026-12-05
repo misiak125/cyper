@@ -1,7 +1,7 @@
 A web scraper collecting information about prices and availability of selected products in different online stores.
 
 Run:
-1. fill data/products_to_search.json with info about desired products
+1. copy data/products_to_search.json.example to data/products_to_search.json and fill it with info about desired products
 2. copy config.py.example to config.py and fill it with your USER_AGENTS (a list, one is picked at random per store) and a name, URL, "slow" delay multiplier and CSS selectors to stores (empty selectors are treated as not set)
 3. python main.py
 
