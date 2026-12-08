@@ -14,6 +14,7 @@ from config import SHOPS, USER_AGENTS
 from scraper.searcher import find_product_url
 from scraper.browser import fetch_html
 from scraper.parser import extract_product_data
+from scraper.progress import ScrapeProgress
 
 # ustawienie ścieżki domowiej w zależności od kompilacji
 if getattr(sys, 'frozen', False):
@@ -76,17 +77,19 @@ def setup_playwright_browser():
 MAX_CONCURRENT_SHOPS = 12
 
 async def process_shop(semaphore, browser, shop_name, shop_config, products_to_scrape, 
-                       csv_writer, csv_file, master_writer, master_f, csv_lock, shop_stats, product_prices):
+                       csv_writer, csv_file, master_writer, master_f, csv_lock, shop_stats, product_prices,
+                       progress):
     """
     asynchroniczna funkcja obsługująca wskazany sklep
     """
-    MAX_CONSECUTIVE_ERRORS = 3 
+    MAX_CONSECUTIVE_ERRORS = 3
     consecutive_errors = 0
+    done = 0
+    randomized_products = list(products_to_scrape)
     async with semaphore:
         logging.info(f"[{shop_name}] Uruchamiam agenta dla sklepu...")
         
         #losowanie kolejnosci produktow
-        randomized_products = list(products_to_scrape)
         random.shuffle(randomized_products)
         
         #konfiguracja przeglądarki
@@ -160,6 +163,9 @@ async def process_shop(semaphore, browser, shop_name, shop_config, products_to_s
                 except Exception as e:
                     # blad dotyczy tylko tego produktu - przechodzimy do nastepnego
                     logging.exception(f"[{shop_name}][{product['name']}] Nieoczekiwany błąd, pomijam produkt: {e}")
+                finally:
+                    done += 1
+                    progress.advance()
 
                 # pauza miedzy produktami
                 await asyncio.sleep(shop_config.get("slow", 1) * random.uniform(4, 7))
@@ -167,6 +173,8 @@ async def process_shop(semaphore, browser, shop_name, shop_config, products_to_s
         except Exception as e:
             logging.exception(f"[{shop_name}] Wystąpił błąd podczas działania wyszukiwarki: {e}")
         finally:
+            # produkty, których ten sklep już nie przetworzy, nie wliczają się do estymacji
+            progress.skip(len(randomized_products) - done)
             await context.close()
 
 
@@ -265,22 +273,26 @@ async def main(args):
 
                 # zeebranie zadan scrapowania sklepow
                 tasks = []
-                
+
                 # losowanie kolejnosci sklepow
                 shops_list = list(shops_to_scrape.items())
                 random.shuffle(shops_list)
-                
-                for shop_name, shop_config in shops_list:
-                    task = asyncio.create_task(
-                        process_shop(
-                            semaphore, browser, shop_name, shop_config, products_to_scrape, 
-                            csv_writer, csv_file, master_writer, master_f, csv_lock, shop_stats, product_prices
+
+                # pasek postępu: jedna jednostka = jeden produkt w jednym sklepie
+                total_jobs = len(shops_list) * len(products_to_scrape)
+                async with ScrapeProgress(total=total_jobs) as progress:
+                    for shop_name, shop_config in shops_list:
+                        task = asyncio.create_task(
+                            process_shop(
+                                semaphore, browser, shop_name, shop_config, products_to_scrape,
+                                csv_writer, csv_file, master_writer, master_f, csv_lock, shop_stats, product_prices,
+                                progress
+                            )
                         )
-                    )
-                    tasks.append(task)
-                    
-                # uruchomienie scrapowania
-                await asyncio.gather(*tasks)
+                        tasks.append(task)
+
+                    # uruchomienie scrapowania
+                    await asyncio.gather(*tasks)
 
                 await browser.close()
                 
