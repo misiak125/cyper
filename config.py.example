@@ -7,6 +7,7 @@ SHOPS = {
             "product_price": [""],   # lista selektorów, sprawdzane po kolei
             "product_tax": "",
             "quantity_button": "",
+            "product_title": "",     # tytuł na stronie produktu; potrzebny też do rozpoznania przekierowania z wyszukiwarki prosto na produkt
             "product_availability": "",
             "available_string": "",
             "unavailable_string": ""

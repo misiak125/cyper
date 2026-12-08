@@ -10,6 +10,92 @@ import asyncio
 # ile czekamy na pojawienie sie wynikow wyszukiwania, zanim uznamy liste za pusta
 RESULTS_TIMEOUT_MS = 5000
 
+# minimalna zgodnosc fuzzy, ponizej ktorej odrzucamy wynik
+MIN_SCORE = 5
+
+
+def rate_title(title: str, product: dict, selectors: dict, possible_quantities: list[str]) -> tuple[int, int] | None:
+    """ ocenia tytul (wyniku wyszukiwania lub strony produktu) wzgledem szukanego produktu;
+        zwraca (quantity_rank, score) albo None, gdy tytul nie przechodzi walidacji """
+
+    title_lower = title.lower()
+
+    #ustawienie wymagania pojemnosci
+    # sklep bez wariantow: pojemnosc musi byc w tytule
+    # sklep z wariantami: kolejnosc wyboru (czesc sklepow ma i warianty, i osobne strony dla kazdej pojemnosci):
+    #   2 - szukana pojemnosc w tytule, 1 - brak pojemnosci w tytule (warianty na stronie), 0 - inna pojemnosc w tytule
+    quantity_rank = 2
+    if product.get("quantity", "") != "":
+        if quantity_matches(title, possible_quantities):
+            quantity_rank = 2
+        elif not selectors.get("quantity_button"):
+            return None
+        elif mentions_quantity(title):
+            quantity_rank = 0
+        else:
+            quantity_rank = 1
+
+    #wykluczenie wynikow bez wymaganych slow oraz zawierajacych wykluczone slowa
+    exclude_words = product.get("exclude_words", [])
+    required_words = product.get("required_words", [])
+
+    if exclude_words and any(bad.lower() in title_lower for bad in exclude_words):
+        return None
+
+    if required_words and not all(good.lower() in title_lower for good in required_words):
+        return None
+
+    #ocena fuzzy search
+    target_name = product["name"] + " " + product.get("quantity", "")
+    score = fuzz.token_sort_ratio(target_name.lower(), title_lower)
+
+    if score <= MIN_SCORE:
+        return None
+
+    return quantity_rank, score
+
+
+def _comparable_url(url: str) -> tuple:
+    """ sprowadza URL do postaci, w ktorej mozna porownac dwa adresy (bez www, ukosnika na koncu, kolejnosci parametrow i kotwicy) """
+
+    parsed = urlparse(url)
+    netloc = parsed.netloc.lower().removeprefix("www.")
+    query = sorted(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
+    return netloc, parsed.path.rstrip("/"), query
+
+
+async def detect_product_page(page: Page, search_url: str, product: dict, selectors: dict,
+                              possible_quantities: list[str], log_prefix: str = "") -> tuple[str, str, int] | None:
+    """ sprawdza, czy wyszukiwarka przekierowala od razu na strone produktu (czesc sklepow tak robi, gdy jest tylko jeden wynik);
+        wymaga selektora product_title w konfiguracji sklepu; zwraca (url, tytul, zgodnosc) albo None """
+
+    title_selector = selectors.get("product_title")
+    if not title_selector:
+        return None
+
+    # bez przekierowania to nadal strona wyszukiwania (np. "brak wynikow" z polecanymi produktami)
+    if _comparable_url(page.url) == _comparable_url(search_url):
+        return None
+
+    # strone produktu rozpoznajemy tylko po widocznym tytule produktu
+    # (cena moze nalezec do polecanego produktu, a przy niedostepnym produkcie moze jej w ogole nie byc)
+    title_locator = page.locator(title_selector).first
+    if await title_locator.count() == 0 or not await title_locator.is_visible():
+        return None
+
+    title = (await title_locator.inner_text()).strip()
+    if not title:
+        return None
+
+    # produkt z przekierowania przechodzi te same filtry co wynik z listy
+    rating = rate_title(title, product, selectors, possible_quantities)
+    if rating is None:
+        logging.info(f"{log_prefix} Wyszukiwarka przekierowała na stronę produktu '{title}', ale nie przeszedł on walidacji: {page.url}")
+        return None
+
+    return page.url, title, rating[1]
+
+
 async def find_product_url(page: Page, shop_name: int, shop_config: dict, product: dict, max_retries: int = 3) -> str | None:
     """Wchodzi na wyszukiwarkę, filtruje i używa Fuzzy Matchingu do wyboru najlepszego linku."""
     
@@ -20,6 +106,7 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
         
     selector = shop_config["selectors"]["search_result_link"]
     selectors = shop_config["selectors"]
+    possible_quantities = generate_quantity_variants(product.get("quantity", ""))
     
     for attempt in range(1, max_retries + 1):
         try:
@@ -37,6 +124,13 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
                 await page.wait_for_selector(selector, timeout=RESULTS_TIMEOUT_MS)
                 elements = await page.locator(selector).all()
             except PlaywrightTimeoutError:
+                # brak listy - sklep mogl przekierowac od razu na strone jedynego znalezionego produktu
+                redirected = await detect_product_page(page, search_url, product, selectors, possible_quantities, f"[{shop_name}][{product_name}]")
+                if redirected:
+                    product_page_url, product_page_title, product_page_score = redirected
+                    logging.info(f"[{shop_name}][{product_name}] Wyszukiwarka przekierowała od razu na stronę produktu: '{product_page_title}' (Zgodność: {product_page_score}%)")
+                    return product_page_url
+
                 logging.info(f"[{shop_name}][{product_name}] Strona wczytana, ale nie znaleziono produktów (Pusta lista).")
                 return None 
             
@@ -44,50 +138,18 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
             best_match_title = ""
             best_score = 0
             best_quantity_rank = -1
-            min_score = 5
-            
-            possible_quantities = generate_quantity_variants(product.get("quantity", ""))
-                
             
             for element in elements:
 
-
                 title = await element.inner_text()
-                title_lower = title.lower()
 
-                required_words = product.get("required_words", [])
-                exclude_words = product.get("exclude_words", [])
-                target_name = product_name
-                target_name = target_name + " " + product.get("quantity", "")
-                
-                #ustawienie wymagania pojemnosci
-                # sklep bez wariantow: pojemnosc musi byc w tytule
-                # sklep z wariantami: kolejnosc wyboru (czesc sklepow ma i warianty, i osobne strony dla kazdej pojemnosci):
-                #   2 - szukana pojemnosc w tytule, 1 - brak pojemnosci w tytule (warianty na stronie), 0 - inna pojemnosc w tytule
-                quantity_rank = 2
-                if product.get("quantity", "") != "":
-                    if quantity_matches(title, possible_quantities):
-                        quantity_rank = 2
-                    elif not selectors.get("quantity_button"):
-                        continue
-                    elif mentions_quantity(title):
-                        quantity_rank = 0
-                    else:
-                        quantity_rank = 1
-
-                    
-                #wykluczenie wynikow bez wymaganych slow oraz zawierajacych wykluczone slowa
-                if exclude_words and any(bad.lower() in title_lower for bad in exclude_words):
+                rating = rate_title(title, product, selectors, possible_quantities)
+                if rating is None:
                     continue
-                
-                if required_words and not all(good.lower() in title_lower for good in required_words):
-                    continue
-                
-                #ocena fuzzy search
-                score = fuzz.token_sort_ratio(target_name.lower(), title_lower)
+                quantity_rank, score = rating
                 
                 # nadpisanie lidera (pasujaca pojemnosc wazniejsza niz wynik fuzzy)
-                if score > min_score and (quantity_rank, score) > (best_quantity_rank, best_score):
+                if (quantity_rank, score) > (best_quantity_rank, best_score):
                     url = await element.evaluate("node => { const a = node.closest('a'); return a ? a.href : null; }")
                     # wynik bez linku nie moze zablokowac slabszych wynikow, ktore link maja
                     if not url:
