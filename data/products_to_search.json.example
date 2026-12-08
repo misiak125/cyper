@@ -5,5 +5,13 @@
         "required_words": ["need", "it"],
         "quantity": "5L",
         "exclude_words": ["dont", "need", "it"]
+    },
+    {
+        "id": "R002",
+        "name": "Example with EAN",
+        "ean": ["5900000000000"],
+        "required_words": ["need", "it"],
+        "quantity": "1L",
+        "exclude_words": []
     }
 ]

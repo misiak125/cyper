@@ -5,6 +5,7 @@ from thefuzz import fuzz
 from scraper.tools import generate_quantity_variants, quantity_matches, mentions_quantity, fake_scroll
 import logging
 import asyncio
+import random
 
 
 # ile czekamy na pojawienie sie wynikow wyszukiwania, zanim uznamy liste za pusta
@@ -96,21 +97,57 @@ async def detect_product_page(page: Page, search_url: str, product: dict, select
     return page.url, title, rating[1]
 
 
+def get_product_eans(product: dict) -> list[str]:
+    """ zwraca kody EAN produktu"""
+
+    raw = product.get("ean")
+    if not raw:
+        return []
+    if not isinstance(raw, list):
+        raw = [raw]
+
+    eans = []
+    for code in raw:
+        code = str(code).strip()
+        if code and code not in eans:
+            eans.append(code)
+    return eans
+
+
 async def find_product_url(page: Page, shop_name: int, shop_config: dict, product: dict, max_retries: int = 3) -> str | None:
-    """Wchodzi na wyszukiwarkę, filtruje i używa Fuzzy Matchingu do wyboru najlepszego linku."""
-    
+    """ szuka produktu najpierw po kodach EAN (gdy produkt je ma, a sklep ma wlaczone "ean_search"), a potem po nazwie """
+
+    log_prefix = f"[{shop_name}][{product['name']}]"
+
+    if shop_config.get("ean_search"):
+        for ean in get_product_eans(product):
+            url = await search_product(page, shop_name, shop_config, product, ean, max_retries)
+            if url:
+                logging.info(f"{log_prefix} Znaleziono po kodzie EAN {ean}")
+                return url
+
+            logging.info(f"{log_prefix} Brak pasującego wyniku dla kodu EAN {ean}")
+            # pauza przed kolejnym zapytaniem do tego samego sklepu
+            await asyncio.sleep(shop_config.get("slow", 1) * random.uniform(2, 4))
+
+    return await search_product(page, shop_name, shop_config, product, product["name"], max_retries)
+
+
+async def search_product(page: Page, shop_name: int, shop_config: dict, product: dict, query: str, max_retries: int = 3) -> str | None:
+    """Wchodzi na wyszukiwarkę z podanym zapytaniem (nazwa lub EAN), filtruje i używa Fuzzy Matchingu do wyboru najlepszego linku."""
+
     product_name = product["name"]
-    query_encoded = urllib.parse.quote_plus(product_name)
+    query_encoded = urllib.parse.quote_plus(query)
     search_url = shop_config["search_url_template"].format(query_encoded)
-    
-        
+
+
     selector = shop_config["selectors"]["search_result_link"]
     selectors = shop_config["selectors"]
     possible_quantities = generate_quantity_variants(product.get("quantity", ""))
-    
+
     for attempt in range(1, max_retries + 1):
         try:
-            logging.info(f"[{shop_name}][{product_name}]Ładowanie wyszukiwarki (Próba {attempt}/{max_retries}) dla: {product['name']}")
+            logging.info(f"[{shop_name}][{product_name}]Ładowanie wyszukiwarki (Próba {attempt}/{max_retries}) dla: {query}")
             
             # wejscie na strone wyszukiwania
             await page.goto(search_url, wait_until="domcontentloaded", timeout=15000)
@@ -170,7 +207,7 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
                     
                 return best_match_url
                 
-            logging.info(f"[{shop_name}][{product_name}]Żaden wynik nie przeszedł walidacji dla: {product['name']}")
+            logging.info(f"[{shop_name}][{product_name}]Żaden wynik nie przeszedł walidacji dla: {query}")
             return None
             
         # złapanie nie wczytania strony 
@@ -186,5 +223,5 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
             logging.info(f"[{shop_name}][{product_name}]Ponawiam połączenie z wyszukiwarką za {wait_time}s...")
             await asyncio.sleep(wait_time)
 
-    logging.error(f"[{shop_name}][{product_name}][KRYTYCZNE] Wyszukiwarka dla zapytania '{product['name']}' jest całkowicie niedostępna po {max_retries} próbach.")
+    logging.error(f"[{shop_name}][{product_name}][KRYTYCZNE] Wyszukiwarka dla zapytania '{query}' jest całkowicie niedostępna po {max_retries} próbach.")
     raise PlaywrightTimeoutError("Wyczerpano limit prób połączenia ze sklepem.")

@@ -2,6 +2,7 @@ SHOPS = {
     "shopname": {
         "search_url_template": "",   # np. "https://sklep.pl/szukaj?q={}"
         "slow": 1,                   # mnożnik opóźnień (większy = wolniej, ostrożniej)
+        "ean_search": False,         # True, jeśli wyszukiwarka sklepu znajduje produkty po kodzie EAN (wtedy EAN ma pierwszeństwo przed nazwą)
         "selectors": {
             "search_result_link": "",
             "product_price": [""],   # lista selektorów, sprawdzane po kolei
