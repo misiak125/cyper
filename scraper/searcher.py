@@ -2,7 +2,7 @@ import urllib.parse
 from urllib.parse import urlparse
 from playwright.async_api import Page, TimeoutError as PlaywrightTimeoutError, Error as PlaywrightError
 from thefuzz import fuzz
-from scraper.tools import generate_quantity_variants, quantity_matches, fake_scroll
+from scraper.tools import generate_quantity_variants, quantity_matches, mentions_quantity, fake_scroll
 import logging
 import asyncio
 
@@ -43,6 +43,7 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
             best_match_url = None
             best_match_title = ""
             best_score = 0
+            best_quantity_rank = -1
             min_score = 5
             
             possible_quantities = generate_quantity_variants(product.get("quantity", ""))
@@ -60,9 +61,19 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
                 target_name = target_name + " " + product.get("quantity", "")
                 
                 #ustawienie wymagania pojemnosci
-                if not selectors.get("quantity_button") and product.get("quantity", "") != "":
-                    if not quantity_matches(title, possible_quantities):
+                # sklep bez wariantow: pojemnosc musi byc w tytule
+                # sklep z wariantami: kolejnosc wyboru (czesc sklepow ma i warianty, i osobne strony dla kazdej pojemnosci):
+                #   2 - szukana pojemnosc w tytule, 1 - brak pojemnosci w tytule (warianty na stronie), 0 - inna pojemnosc w tytule
+                quantity_rank = 2
+                if product.get("quantity", "") != "":
+                    if quantity_matches(title, possible_quantities):
+                        quantity_rank = 2
+                    elif not selectors.get("quantity_button"):
                         continue
+                    elif mentions_quantity(title):
+                        quantity_rank = 0
+                    else:
+                        quantity_rank = 1
 
                     
                 #wykluczenie wynikow bez wymaganych slow oraz zawierajacych wykluczone slowa
@@ -75,13 +86,14 @@ async def find_product_url(page: Page, shop_name: int, shop_config: dict, produc
                 #ocena fuzzy search
                 score = fuzz.token_sort_ratio(target_name.lower(), title_lower)
                 
-                # nadpisanie lidera
-                if score > min_score and score > best_score:
+                # nadpisanie lidera (pasujaca pojemnosc wazniejsza niz wynik fuzzy)
+                if score > min_score and (quantity_rank, score) > (best_quantity_rank, best_score):
                     url = await element.evaluate("node => { const a = node.closest('a'); return a ? a.href : null; }")
                     # wynik bez linku nie moze zablokowac slabszych wynikow, ktore link maja
                     if not url:
                         continue
                     best_score = score
+                    best_quantity_rank = quantity_rank
                     best_match_url = url
                     best_match_title = title.strip()
                     

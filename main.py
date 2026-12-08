@@ -151,7 +151,8 @@ async def process_shop(semaphore, browser, shop_name, shop_config, products_to_s
                             else:
                                 logging.warning(f"[{shop_name}][{product['name']}] Zlokalizowano produkt, ale nie udało się wyciągnąć ceny: {product_url}")
                         else:
-                            logging.warning(f"[{shop_name}][{product['name']}] Zlokalizowano produkt, ale nie udało się zaznaczyć wariantu: {product_url}")
+                            # zwykle sklep nie oferuje tej pojemnosci albo ukrywa ja, bo jest niedostepna
+                            logging.warning(f"[{shop_name}][{product['name']}] Zlokalizowano produkt, ale brak na stronie wariantu {product.get('quantity', '')} (nieoferowany lub niedostępny): {product_url}")
                     else:
                         logging.info(f"[{shop_name}][{product['name']}] Nie znaleziono produktu")
                 except PlaywrightTimeoutError:

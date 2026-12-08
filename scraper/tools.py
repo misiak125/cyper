@@ -90,8 +90,11 @@ _BEFORE_NUMBER_RE = re.compile(r'\d[.,]?$')                              # "25l"
 _BEFORE_MULTIPLIER_RE = re.compile(r'(?:\d\s*|(?<![^\W\d_]))[x×*]\s*$')  # "4x 5l", "4 x 5l", " x 5l" (ale nie "maxx 5l")
 _BEFORE_RANGE_RE = re.compile(r'\d\s*[-–—]\s*$')                         # "1-5l", "1 – 5 l"
 
-# dozwolone rozwiniecia jednostki, np. "5 litrów", "500 gramów", "500 gr"
-_UNIT_WORD_SUFFIX = {'l': r'(?:itr\w*)?', 'g': r'(?:ram\w*|r)?'}
+# dozwolone rozwiniecia jednostki, np. "5 litrów", "500 gramów", "500 gr", "50 tysięcy"
+_UNIT_WORD_SUFFIX = {'l': r'(?:itr\w*)?', 'g': r'(?:ram\w*|r)?', 'tys': r'(?:i[eę]c\w*)?'}
+
+# jednostki zapisywane w sklepach na kilka sposobow, np. "50 tys" / "50 TYŚ"
+_UNIT_ALTERNATIVES = {'tys': r'ty[sś]'}
 
 
 def _quantity_pattern(variant: str) -> re.Pattern | None:
@@ -103,7 +106,7 @@ def _quantity_pattern(variant: str) -> re.Pattern | None:
 
     number, unit = match.groups()
     return re.compile(
-        re.escape(number) + r'\s*' + re.escape(unit) + _UNIT_WORD_SUFFIX.get(unit, '') + r'(?![^\W\d_])'
+        re.escape(number) + r'\s*' + _UNIT_ALTERNATIVES.get(unit, re.escape(unit)) + _UNIT_WORD_SUFFIX.get(unit, '') + r'(?![^\W\d_])'
     )
 
 
@@ -131,6 +134,16 @@ def quantity_matches(text: str, quantity_variants: list[str]) -> bool:
             return True
 
     return False
+
+
+# dowolna pojemnosc/ilosc w tekscie, np. "10L", "0,5 l", "200g", "50 tyś", "20 ha"
+_ANY_QUANTITY_RE = re.compile(r'\d+(?:[.,]\d+)?\s*(?:ml|l|kg|g|dag|ty[sś]|ha)(?![^\W\d_])')
+
+
+def mentions_quantity(text: str) -> bool:
+    """ sprawdza czy w tekscie jest jakakolwiek pojemnosc (np. w tytule wyniku wyszukiwania) """
+
+    return bool(_ANY_QUANTITY_RE.search(text.lower()))
 
 
 # pierwsza liczba wygladajaca na cene:
