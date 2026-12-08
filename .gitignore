@@ -192,3 +192,5 @@ config.py
 
 data/*
 !data/products_to_search.json.example
+
+.DS_Store
